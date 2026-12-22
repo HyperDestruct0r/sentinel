@@ -1,6 +1,12 @@
-import { useRef, useState } from 'react';
-import { ShieldCheck, Plus, Send, Paperclip, Code2, ChevronDown, Menu, X, Bot, User, Sparkles, AlertTriangle, CheckCircle2, FileCode2, Clock3, Settings2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ShieldCheck, Plus, Send, Code2, ChevronDown, Menu, X, Bot, User, Sparkles, AlertTriangle, FileCode2, Clock3, Settings2, Coins } from 'lucide-react';
 import { analyzeCode } from './services/analysisApi';
+import { credits, DEMO } from './services/creditService';
+import Credits, { fmt } from './Credits.jsx';
+import History from './History.jsx';
+import Settings, { loadPrefs, savePrefs } from './Settings.jsx';
+import Admin from './Admin.jsx';
+import Attachments from './Attachments.jsx';
 
 const starterPrompts = [
   { icon: Code2, title: 'Review a code snippet', text: 'Review this code for potential security vulnerabilities and explain the evidence.' },
@@ -48,19 +54,46 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
-  const [mode, setMode] = useState('Security review');
+  const [prefs, setPrefs] = useState(loadPrefs);
+  const [saved, setSaved] = useState(true);
+  const [error, setError] = useState('');
+  const [mode, setMode] = useState(prefs.mode);
+  function changePrefs(p) { if (p.mode !== prefs.mode) setMode(p.mode); setPrefs(p); setSaved(savePrefs(p)); }
   const endRef = useRef(null);
+  const [files, setFiles] = useState([]);
+  const [view, setView] = useState('assistant');
+  const [overview, setOverview] = useState(null);
+  const [estimate, setEstimate] = useState(null);
+  const [history, setHistory] = useState([]);
+  useEffect(() => {
+    credits.getOverview().then(setOverview).catch(() => setOverview(null));
+    credits.getEstimate().then(setEstimate).catch(() => setEstimate(null));
+  }, []);
+  const short = DEMO && overview && estimate && overview.balance.total < estimate.credits;
+  const blocked = !DEMO || short;
+  const go = (v) => { setView(v); setSidebarOpen(false); };
+  const title = { assistant: 'Security assistant', history: 'Scan history', credits: 'Credits & Usage', settings: 'Settings', admin: 'Bonus credits (demo)' }[view];
 
   async function submit(text = input) {
-    const trimmed = text.trim();
-    if (!trimmed || busy) return;
-    const userMessage = { role: 'user', content: trimmed, code: showCode ? code : '' };
+    const trimmed = text.trim() || (files.length ? 'Review the attached files.' : '');
+    if (!trimmed || busy || blocked) return;
+    const pasted = showCode && code.trim() ? code : '';
+    setBusy(true);
+    setError('');
+    const payload = [];
+    for (const f of files) {
+      try { payload.push({ name: f.name, content: await f.text() }); }
+      catch { setBusy(false); setError(`Could not read ${f.name}. Remove it or attach it again.`); return; }
+    }
+    if (pasted) payload.push({ name: filename, content: pasted });
+    const userMessage = { role: 'user', content: files.length ? `${trimmed}\nAttached: ${files.map((f) => f.name).join(', ')}` : trimmed, code: pasted };
     setMessages((old) => [...old, userMessage]);
     setInput('');
-    setBusy(true);
     try {
-      const result = await analyzeCode({ message: trimmed, code: showCode ? code : '', filename });
+      const result = await analyzeCode({ message: trimmed, mode, files: payload });
       setMessages((old) => [...old, { role: 'assistant', content: result.message, findings: result.findings || [], demo: true }]);
+      setFiles([]);
+      if (payload.length) setHistory((old) => [{ id: Date.now(), name: payload.map((f) => f.name).join(', '), at: new Date(), type: mode, findings: result.findings || [] }, ...old]);
     } catch {
       setMessages((old) => [...old, { role: 'assistant', content: 'The analysis request failed. Check the backend connection and try again.', findings: [] }]);
     } finally {
@@ -74,11 +107,13 @@ export default function App() {
     setInput('');
     setCode('');
     setShowCode(false);
+    setFiles([]);
     setSidebarOpen(false);
+    setView('assistant');
   }
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${prefs.compact ? 'compact' : ''}`}>
       {sidebarOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="brand">
@@ -88,12 +123,17 @@ export default function App() {
         </div>
         <button className="new-chat" onClick={startNew}><Plus size={17}/> New conversation</button>
         <div className="nav-label">WORKSPACE</div>
-        <button className="nav-item active"><Bot size={17}/> Security assistant</button>
-        <button className="nav-item" onClick={() => alert('Scan history will be added when the backend is connected.')}><Clock3 size={17}/> Scan history</button>
+        <button className={`nav-item ${view === 'assistant' ? 'active' : ''}`} onClick={() => go('assistant')}><Bot size={17}/> Security assistant</button>
+        <button className={`nav-item ${view === 'history' ? 'active' : ''}`} onClick={() => go('history')}><Clock3 size={17}/> Scan history</button>
+        <div className="nav-label account">ACCOUNT</div>
+        <button className={`nav-item ${view === 'credits' ? 'active' : ''}`} onClick={() => go('credits')}><Coins size={17}/> Credits &amp; Usage</button>
+        <button className={`nav-item ${view === 'settings' ? 'active' : ''}`} onClick={() => go('settings')}><Settings2 size={17}/> Settings</button>
+        {DEMO && <button className={`nav-item ${view === 'admin' ? 'active' : ''}`} onClick={() => go('admin')}><ShieldCheck size={17}/> Admin (demo)</button>}
         <div className="sidebar-bottom">
-          <div className="connection"><span className="status-dot"/> <span>Frontend demo</span><small>Backend not connected</small></div>
-          <button className="nav-item" onClick={() => alert('Backend settings will be implemented during integration.')}><Settings2 size={17}/> Settings</button>
-          <div className="profile"><div className="avatar">U</div><div><strong>Workspace user</strong><small>Local preview</small></div></div>
+          {overview && <details className="balance"><summary>{fmt(overview.balance.total)} credits{DEMO && ' (sample)'}</summary>
+            <small>Monthly {fmt(overview.balance.monthly)} · Bonus {fmt(overview.balance.bonus)}</small>
+            <button onClick={() => go('credits')}>View usage</button></details>}
+          <div className="profile"><div className="avatar">U</div><div><strong>{overview?.account.username ?? 'Not signed in'}</strong><small>{overview?.account.plan ?? 'No plan data'}</small></div></div>
         </div>
       </aside>
 
@@ -101,12 +141,16 @@ export default function App() {
         <header className="topbar">
           <div className="top-left">
             <button className="icon-button menu-button" onClick={() => setSidebarOpen(true)} aria-label="Open navigation"><Menu size={19}/></button>
-            <span className="crumb">Workspace</span><span className="slash">/</span><strong>Security assistant</strong>
+            <span className="crumb">Workspace</span><span className="slash">/</span><strong>{title}</strong>
           </div>
-          <div className="top-right"><span className="model-pill"><span className="status-dot"/> Mock model</span><button className="icon-button" title="Settings"><Settings2 size={18}/></button></div>
+          <div className="top-right"><span className="model-pill" role="status"><span className="status-dot"/> {DEMO ? 'Demo mode' : 'Analysis unavailable'}</span></div>
         </header>
 
-        <div className="chat-scroll">
+        {view === 'admin' && DEMO && <div className="chat-scroll"><Admin/></div>}
+        {view === 'credits' && <div className="chat-scroll"><Credits data={overview}/></div>}
+        {view === 'settings' && <div className="chat-scroll"><Settings prefs={prefs} onChange={changePrefs} saved={saved} data={overview} go={go}/></div>}
+        {view === 'history' && <div className="chat-scroll">{DEMO ? <History items={history} Card={FindingCard}/> : <p className="page empty">History is unavailable until the backend is connected.</p>}</div>}
+        {view === 'assistant' && <><div className="chat-scroll">
           {messages.length === 0 ? (
             <div className="welcome">
               <div className="welcome-icon"><Sparkles size={23}/></div>
@@ -116,7 +160,7 @@ export default function App() {
               <div className="starter-grid">
                 {starterPrompts.map(({ icon: Icon, title, text }) => <button className="starter-card" key={title} onClick={() => submit(text)}><span><Icon size={18}/></span><strong>{title}</strong><small>{text}</small></button>)}
               </div>
-              <div className="demo-banner"><AlertTriangle size={16}/><span><strong>Preview mode:</strong> responses are simulated. No code is sent to a backend or scanned by a real model yet.</span></div>
+              {DEMO && <p className="muted">Demo mode: responses are samples. Nothing is sent or scanned.</p>}
             </div>
           ) : (
             <div className="message-list">
@@ -140,20 +184,24 @@ export default function App() {
           {showCode && <div className="code-attachment">
             <div className="code-attachment-head"><div><Code2 size={16}/><strong>Code to review</strong></div><button className="icon-button" onClick={() => setShowCode(false)} aria-label="Remove code"><X size={16}/></button></div>
             <input className="filename-input" value={filename} onChange={(e) => setFilename(e.target.value)} aria-label="Filename"/>
-            <textarea value={code} onChange={(e) => setCode(e.target.value)} placeholder="Paste code here. It will stay in this browser preview; no backend is connected." rows={5}/>
+            <textarea value={code} onChange={(e) => setCode(e.target.value)} placeholder="Paste code here. It stays in this browser." rows={prefs.rows} wrap={prefs.wrap ? 'soft' : 'off'}/>
           </div>}
+          <Attachments files={files} setFiles={setFiles}/>
+          {error && <div className="estimate" role="alert">{error}</div>}
+          <div className="estimate" role="status">{!DEMO ? 'Analysis is unavailable until the backend is connected.' : short ? `Not enough credits: ${fmt(overview.balance.total)} available, about ${fmt(estimate.credits)} needed.` : estimate && overview ? `Sample estimate: ${fmt(estimate.credits)} credits, leaving about ${fmt(overview.balance.total - estimate.credits)}. Demo runs are not charged.` : 'No cost estimate available.'}</div>
           <div className="composer">
             <div className="composer-tools">
-              <button className={`tool-button ${showCode ? 'selected' : ''}`} onClick={() => setShowCode(!showCode)}><Paperclip size={15}/> {showCode ? 'Code attached' : 'Add code'}</button>
+              <button className={`tool-button ${showCode ? 'selected' : ''}`} onClick={() => setShowCode(!showCode)}><Code2 size={15}/> {showCode ? 'Code attached' : 'Add code'}</button>
               <div className="mode-select"><span className="mode-dot"/> <select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Analysis mode"><option>Security review</option><option>Explain concept</option><option>Remediation guidance</option></select></div>
             </div>
             <div className="composer-input-row">
               <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }} placeholder="Ask about code security, vulnerabilities, or remediation…" rows={2}/>
-              <button className="send-button" onClick={() => submit()} disabled={!input.trim() || busy} aria-label="Send message"><Send size={17}/></button>
+              <button className="send-button" onClick={() => submit()} disabled={(!input.trim() && !files.length) || busy || blocked} aria-label="Send message"><Send size={17}/></button>
             </div>
           </div>
           <div className="disclaimer">AI-generated security analysis can be incorrect. Review findings before acting on them. <span>·</span> Shift + Enter for a new line</div>
         </div>
+        </>}
       </main>
     </div>
   );
