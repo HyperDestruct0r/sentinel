@@ -1,32 +1,18 @@
-// Mock adapter. Replace this implementation when the backend API is ready.
-// Keep the request/response contract stable so the UI does not depend on model internals.
-
-export async function analyzeCode({ message, code, filename = 'pasted-code.txt' }) {
+// Mock adapter. Replace when the backend API is ready. Request: { message, mode, files: [{ name, content }] }
+export async function analyzeCode({ message, mode, files = [] }) {
   await new Promise((resolve) => setTimeout(resolve, 900));
-
-  if (!code.trim()) {
-    return {
-      message: "I can help review code for potential security issues. Paste a code snippet or describe the area you'd like reviewed.",
-      findings: []
-    };
-  }
-
+  if (!files.length) return { message: 'Attach files or paste code to see a sample review.', findings: [] };
+  const list = files.map((f) => `${f.name}${f.content.trim() ? '' : ' (empty)'}`).join(', ');
+  const target = files.find((f) => f.content.trim());
   return {
-    message: "This is a demonstration response from the frontend mock service. No real model or security scan has run. The example below illustrates how backend findings will appear once connected.",
-    findings: [
-      {
-        id: 'demo-001',
-        title: 'Potential unsafe SQL query construction',
-        severity: 'high',
-        confidence: 0.91,
-        file: filename,
-        lineStart: 12,
-        lineEnd: 14,
-        description: 'The query appears to combine SQL syntax with a value that may be influenced by external input. Confirm how the value is sourced before treating this as a vulnerability.',
-        evidence: 'query = "SELECT * FROM users WHERE name = '" + username + "'"',
-        impact: 'If untrusted input reaches this query without safe parameter binding, it may alter the intended query.',
-        remediation: 'Use parameterized queries or the database library’s safe query-binding interface. Validate the expected input type as an additional control.'
-      }
-    ]
+    message: `Demonstration response: no model or scan has run. Files in this request: ${list}.`,
+    findings: target ? [{
+      id: 'demo-001', title: 'Sample: unsafe SQL query construction', severity: 'high', confidence: 0.91,
+      file: target.name, lineStart: 12, lineEnd: 14,
+      description: 'This sample shows how a finding will appear. It was not derived from your code.',
+      evidence: 'query = "SELECT * FROM users WHERE name = \'" + username + "\'"',
+      impact: 'Untrusted input in a concatenated query can alter the query.',
+      remediation: 'Use parameterized queries.'
+    }] : []
   };
 }
