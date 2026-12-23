@@ -1,12 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ShieldCheck, Plus, Send, Code2, ChevronDown, Menu, X, Bot, User, Sparkles, AlertTriangle, FileCode2, Clock3, Settings2, Coins } from 'lucide-react';
 import { analyzeCode } from './services/analysisApi';
 import { credits, DEMO } from './services/creditService';
 import Credits, { fmt } from './Credits.jsx';
 import History from './History.jsx';
-import Settings, { loadPrefs, savePrefs } from './Settings.jsx';
+import Settings, { DEFAULTS } from './Settings.jsx';
 import Admin from './Admin.jsx';
 import Attachments from './Attachments.jsx';
+import { LegalDoc, Onboarding, Footer } from './Legal.jsx';
+
+const Prefs = createContext(DEFAULTS);
+const RANK = ['low', 'medium', 'high', 'critical'];
 
 const starterPrompts = [
   { icon: Code2, title: 'Review a code snippet', text: 'Review this code for potential security vulnerabilities and explain the evidence.' },
@@ -19,27 +23,32 @@ function Severity({ value }) {
 }
 
 function FindingCard({ finding }) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(null);
+  const p = useContext(Prefs);
+  const minor = RANK.indexOf(finding.severity) < RANK.indexOf(p.severity.toLowerCase());
+  const shown = expanded ?? (p.autoExpand && !minor);
+  const full = p.report === 'Detailed';
   return (
     <section className="finding">
-      <button className="finding-head" onClick={() => setExpanded(!expanded)}>
+      <button className="finding-head" onClick={() => setExpanded(!shown)} aria-expanded={shown}>
         <span className="finding-icon"><AlertTriangle size={17} /></span>
         <span className="finding-title-wrap">
           <strong>{finding.title}</strong>
-          <small>{finding.file} · lines {finding.lineStart}–{finding.lineEnd}</small>
+          <small>{finding.file} · lines {finding.lineStart}–{finding.lineEnd}{minor && ' · below your emphasis level'}</small>
         </span>
         <Severity value={finding.severity} />
-        <ChevronDown className={expanded ? 'rotate' : ''} size={17} />
+        <ChevronDown className={shown ? 'rotate' : ''} size={17} />
       </button>
-      {expanded && <div className="finding-body">
+      {shown && <div className="finding-body">
         <div className="confidence">Confidence estimate: {Math.round(finding.confidence * 100)}%</div>
         <p>{finding.description}</p>
-        <h4>Evidence</h4>
+        {full && <><h4>Evidence</h4>
         <pre className="code-evidence"><code>{finding.evidence}</code></pre>
         <h4>Potential impact</h4>
         <p>{finding.impact}</p>
-        <h4>Suggested remediation</h4>
-        <p>{finding.remediation}</p>
+        </>}
+        {p.remediation && <><h4>Suggested remediation</h4>
+        <p>{finding.remediation}</p></>}
         <div className="review-note"><AlertTriangle size={14}/> Potential finding only. Verify the data flow and surrounding code before classifying it as a confirmed vulnerability.</div>
       </div>}
     </section>
@@ -54,12 +63,16 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
-  const [prefs, setPrefs] = useState(loadPrefs);
-  const [saved, setSaved] = useState(true);
+  const [prefs, setPrefs] = useState(DEFAULTS);
+  const [accepted, setAccepted] = useState(false);
+  const [declined, setDeclined] = useState(false);
+  const [checks, setChecks] = useState({ terms: false, privacy: false });
+  const [legal, setLegal] = useState(null);
   const [error, setError] = useState('');
   const [mode, setMode] = useState(prefs.mode);
-  function changePrefs(p) { if (p.mode !== prefs.mode) setMode(p.mode); setPrefs(p); setSaved(savePrefs(p)); }
+  function changePrefs(p) { if (p.mode !== prefs.mode) setMode(p.mode); setPrefs(p); }
   const endRef = useRef(null);
+  const gutterRef = useRef(null);
   const [files, setFiles] = useState([]);
   const [view, setView] = useState('assistant');
   const [overview, setOverview] = useState(null);
@@ -75,9 +88,10 @@ export default function App() {
   const title = { assistant: 'Security assistant', history: 'Scan history', credits: 'Credits & Usage', settings: 'Settings', admin: 'Bonus credits (demo)' }[view];
 
   async function submit(text = input) {
-    const trimmed = text.trim() || (files.length ? 'Review the attached files.' : '');
-    if (!trimmed || busy || blocked) return;
     const pasted = showCode && code.trim() ? code : '';
+    const trimmed = text.trim() || (files.length ? 'Review the attached files.' : pasted ? 'Review the pasted code.' : '');
+    if (!trimmed || busy || blocked) return;
+    if (prefs.confirmSubmit && (files.length || pasted) && !window.confirm('Submit this source code to the demo analysis?')) return;
     setBusy(true);
     setError('');
     const payload = [];
@@ -85,7 +99,7 @@ export default function App() {
       try { payload.push({ name: f.name, content: await f.text() }); }
       catch { setBusy(false); setError(`Could not read ${f.name}. Remove it or attach it again.`); return; }
     }
-    if (pasted) payload.push({ name: filename, content: pasted });
+    if (pasted) payload.push({ name: filename.trim() || 'pasted-code.txt', content: pasted });
     const userMessage = { role: 'user', content: files.length ? `${trimmed}\nAttached: ${files.map((f) => f.name).join(', ')}` : trimmed, code: pasted };
     setMessages((old) => [...old, userMessage]);
     setInput('');
@@ -93,6 +107,7 @@ export default function App() {
       const result = await analyzeCode({ message: trimmed, mode, files: payload });
       setMessages((old) => [...old, { role: 'assistant', content: result.message, findings: result.findings || [], demo: true }]);
       setFiles([]);
+      if (pasted) { setCode(''); setShowCode(false); }
       if (payload.length) setHistory((old) => [{ id: Date.now(), name: payload.map((f) => f.name).join(', '), at: new Date(), type: mode, findings: result.findings || [] }, ...old]);
     } catch {
       setMessages((old) => [...old, { role: 'assistant', content: 'The analysis request failed. Check the backend connection and try again.', findings: [] }]);
@@ -101,6 +116,8 @@ export default function App() {
       setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 30);
     }
   }
+
+  const canSend = Boolean(input.trim() || files.length || (showCode && code.trim()));
 
   function startNew() {
     setMessages([]);
@@ -112,8 +129,13 @@ export default function App() {
     setView('assistant');
   }
 
+  // Backend contract for acceptance: see BACKEND_CONTRACT.md
+  if (legal) return <LegalDoc id={legal} onBack={() => setLegal(null)}/>;
+  if (!accepted) return <Onboarding checks={checks} setChecks={setChecks} open={setLegal} onContinue={() => setAccepted(true)} declined={declined} setDeclined={setDeclined}/>;
+
   return (
-    <div className={`app-shell ${prefs.compact ? 'compact' : ''}`}>
+    <Prefs.Provider value={prefs}>
+    <div style={{ '--editor-size': `${prefs.fontSize}px` }} data-still={prefs.reduceMotion || undefined} className={`app-shell ${prefs.compact ? 'compact' : ''} ${prefs.layout === 'Wide' ? 'wide' : ''}`}>
       {sidebarOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="brand">
@@ -130,10 +152,8 @@ export default function App() {
         <button className={`nav-item ${view === 'settings' ? 'active' : ''}`} onClick={() => go('settings')}><Settings2 size={17}/> Settings</button>
         {DEMO && <button className={`nav-item ${view === 'admin' ? 'active' : ''}`} onClick={() => go('admin')}><ShieldCheck size={17}/> Admin (demo)</button>}
         <div className="sidebar-bottom">
-          {overview && <details className="balance"><summary>{fmt(overview.balance.total)} credits{DEMO && ' (sample)'}</summary>
-            <small>Monthly {fmt(overview.balance.monthly)} · Bonus {fmt(overview.balance.bonus)}</small>
-            <button onClick={() => go('credits')}>View usage</button></details>}
-          <div className="profile"><div className="avatar">U</div><div><strong>{overview?.account.username ?? 'Not signed in'}</strong><small>{overview?.account.plan ?? 'No plan data'}</small></div></div>
+          {overview && <button className="balance-card" onClick={() => go('credits')}><small>Available credits{DEMO && ' (sample)'}</small><strong>{fmt(overview.balance.total)}</strong><small>Monthly {fmt(overview.balance.monthly)}, bonus {fmt(overview.balance.bonus)}</small><span>Credits &amp; Usage</span></button>}
+          <div className="profile"><div className="avatar">U</div><div><strong>{prefs.displayName || (overview?.account.username ?? 'Not signed in')}</strong><small>{overview?.account.plan ?? 'No plan data'}</small></div></div>
         </div>
       </aside>
 
@@ -143,12 +163,12 @@ export default function App() {
             <button className="icon-button menu-button" onClick={() => setSidebarOpen(true)} aria-label="Open navigation"><Menu size={19}/></button>
             <span className="crumb">Workspace</span><span className="slash">/</span><strong>{title}</strong>
           </div>
-          <div className="top-right"><span className="model-pill" role="status"><span className="status-dot"/> {DEMO ? 'Demo mode' : 'Analysis unavailable'}</span></div>
+          <div className="top-right">{overview && <button className="top-balance" onClick={() => go('credits')}>{fmt(overview.balance.total)} credits{DEMO && ' (sample)'}</button>}<span className="model-pill" role="status"><span className="status-dot"/> {DEMO ? 'Demo mode' : 'Analysis unavailable'}</span></div>
         </header>
 
         {view === 'admin' && DEMO && <div className="chat-scroll"><Admin/></div>}
         {view === 'credits' && <div className="chat-scroll"><Credits data={overview}/></div>}
-        {view === 'settings' && <div className="chat-scroll"><Settings prefs={prefs} onChange={changePrefs} saved={saved} data={overview} go={go}/></div>}
+        {view === 'settings' && <div className="chat-scroll"><Settings prefs={prefs} onChange={changePrefs} clearHistory={() => setHistory([])} historyCount={history.length} open={setLegal}/></div>}
         {view === 'history' && <div className="chat-scroll">{DEMO ? <History items={history} Card={FindingCard}/> : <p className="page empty">History is unavailable until the backend is connected.</p>}</div>}
         {view === 'assistant' && <><div className="chat-scroll">
           {messages.length === 0 ? (
@@ -184,11 +204,11 @@ export default function App() {
           {showCode && <div className="code-attachment">
             <div className="code-attachment-head"><div><Code2 size={16}/><strong>Code to review</strong></div><button className="icon-button" onClick={() => setShowCode(false)} aria-label="Remove code"><X size={16}/></button></div>
             <input className="filename-input" value={filename} onChange={(e) => setFilename(e.target.value)} aria-label="Filename"/>
-            <textarea value={code} onChange={(e) => setCode(e.target.value)} placeholder="Paste code here. It stays in this browser." rows={prefs.rows} wrap={prefs.wrap ? 'soft' : 'off'}/>
+            <div className="editor" style={{ '--rows': prefs.rows }}>{prefs.lineNumbers && <pre className="gutter" ref={gutterRef} aria-hidden="true">{code.split('\n').map((_, i) => i + 1).join('\n')}</pre>}<textarea aria-label="Code to review" spellCheck={false} onScroll={(e) => { if (gutterRef.current) gutterRef.current.scrollTop = e.target.scrollTop; }} value={code} onChange={(e) => setCode(e.target.value)} placeholder="Paste code here. It stays in this browser." rows={prefs.rows} wrap={prefs.wrap && !prefs.lineNumbers ? 'soft' : 'off'}/></div>
           </div>}
           <Attachments files={files} setFiles={setFiles}/>
           {error && <div className="estimate" role="alert">{error}</div>}
-          <div className="estimate" role="status">{!DEMO ? 'Analysis is unavailable until the backend is connected.' : short ? `Not enough credits: ${fmt(overview.balance.total)} available, about ${fmt(estimate.credits)} needed.` : estimate && overview ? `Sample estimate: ${fmt(estimate.credits)} credits, leaving about ${fmt(overview.balance.total - estimate.credits)}. Demo runs are not charged.` : 'No cost estimate available.'}</div>
+          <div className="estimate" role="status">{!DEMO ? 'Analysis is unavailable until the backend is connected.' : short ? `Not enough credits: ${fmt(overview.balance.total)} available, about ${fmt(estimate.credits)} needed.` : !canSend ? 'Add a message, file or code to see a sample estimate.' : estimate && overview ? `Sample estimate: ${fmt(estimate.credits)} credits, leaving about ${fmt(overview.balance.total - estimate.credits)}. Demo runs are not charged.` : 'No cost estimate available.'}</div>
           <div className="composer">
             <div className="composer-tools">
               <button className={`tool-button ${showCode ? 'selected' : ''}`} onClick={() => setShowCode(!showCode)}><Code2 size={15}/> {showCode ? 'Code attached' : 'Add code'}</button>
@@ -196,13 +216,15 @@ export default function App() {
             </div>
             <div className="composer-input-row">
               <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit(); } }} placeholder="Ask about code security, vulnerabilities, or remediation…" rows={2}/>
-              <button className="send-button" onClick={() => submit()} disabled={(!input.trim() && !files.length) || busy || blocked} aria-label="Send message"><Send size={17}/></button>
+              <button className="send-button" onClick={() => submit()} disabled={!canSend || busy || blocked} aria-label="Send message"><Send size={17}/></button>
             </div>
           </div>
           <div className="disclaimer">AI-generated security analysis can be incorrect. Review findings before acting on them. <span>·</span> Shift + Enter for a new line</div>
         </div>
         </>}
+        <Footer open={setLegal}/>
       </main>
     </div>
+    </Prefs.Provider>
   );
 }

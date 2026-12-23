@@ -19,7 +19,7 @@ export default function Credits({ data }) {
   const stats = [['Available', fmt(b.total)], ['Monthly', fmt(b.monthly)], ['Bonus', fmt(b.bonus)], [DEMO ? 'Used this cycle (sample)' : 'Used this cycle', u ? fmt(u.total) : 'Not supplied'], ...(u?.monthly != null ? [['From monthly', fmt(u.monthly)], ['From bonus', fmt(u.bonus)]] : []), ['Monthly allocation', fmt(b.allowance)], ['Plan', account.plan], ['Next refresh', b.nextRefresh]];
   return <div className="page">
     <h1>Credits &amp; Usage</h1>
-    <p className="muted">Monthly credits are spent first and expire at refresh. Bonus credits carry over.</p>
+    <p className="muted">Monthly credits are spent first and expire at refresh. Bonus credits carry over and do not expire. Failed analyses are refunded, and viewing reports and history is free. {DEMO && 'All figures here are sample data; nothing is charged, refunded or reset.'}</p>
     <dl className="stats">{stats.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
     <label className="muted">Monthly credits remaining
       <progress max={b.allowance} value={b.monthly} /></label>
@@ -33,8 +33,8 @@ export default function Credits({ data }) {
         <option value="all">All types</option>
         {Object.entries(labels).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
       </select></div>
-    {rows.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Description</th><th>Credits</th><th>Balance</th><th>Analysis</th></tr></thead>
-      <tbody>{rows.map((t) => <tr key={t.id}><td>{t.at}</td><td>{labels[t.type]}</td><td>{t.description}</td><td className={t.amount > 0 ? 'plus' : 'minus'}>{t.amount > 0 ? '+' : ''}{fmt(t.amount)}</td><td>{t.resultingBalance != null ? fmt(t.resultingBalance) : '–'}</td><td>{t.analysisId ?? '–'}</td></tr>)}</tbody></table></div>
+    {rows.length ? <div className="table-wrap"><table><thead><tr><th>Date</th><th>Type</th><th>Credit pool</th><th>Description</th><th>Credits</th><th>Balance</th><th>Analysis</th></tr></thead>
+      <tbody>{rows.map((t) => <tr key={t.id}><td>{t.at}</td><td>{labels[t.type]}</td><td>{({ monthly: 'Monthly', bonus: 'Bonus' })[t.source ?? { monthly_allocation: 'monthly', bonus_grant: 'bonus' }[t.type]] ?? 'Not supplied'}</td><td>{t.description}</td><td className={t.amount > 0 ? 'plus' : 'minus'}>{t.amount > 0 ? '+' : ''}{fmt(t.amount)}</td><td>{t.resultingBalance != null ? fmt(t.resultingBalance) : '–'}</td><td>{t.analysisId ?? '–'}</td></tr>)}</tbody></table></div>
       : <p className="empty">No matching transactions.</p>}
   </div>;
 }
